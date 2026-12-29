@@ -30,16 +30,67 @@ jobs:
           GIT_ACTOR: ${{ github.actor }}
           GIT_TOKEN: ${{ github.token }}
         run: ./gradlew :app:assembleCanary --console=plain --stacktrace
-      - name: Check APK
+      - name: Prepare build input
         working-directory: app/build/outputs/apk/canary
         run: |
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs ./*.apk
-          sha256sum ./*.apk | tee SHA256SUMS
-      - uses: actions/upload-artifact@v7
+          set -euo pipefail
+          files=(./*.apk)
+          test "${#files[@]}" -eq 1
+          mv "${files[0]}" "${files[0]}.input"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: HyperCeiler-OS4-Leica-${{ github.run_number }}
-          path: |
-            app/build/outputs/apk/canary/*.apk
-            app/build/outputs/apk/canary/SHA256SUMS
+          name: build-input-${{ github.run_id }}
+          path: app/build/outputs/apk/canary/*.apk.input
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: apk
+    if: github.repository == 'haikumuse/HyperCeiler' && github.ref == 'refs/heads/os4-leica-67'
+    runs-on: ubuntu-latest
+    environment: leica-signing
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-input-${{ github.run_id }}
+          path: input
+      - name: Sign Canary with the dedicated P-256 key
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.HC_P256_KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.HC_P256_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/hc.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "${KEYSTORE:?Missing keystore}" | base64 --decode > "$key"
+          unset KEYSTORE
+          files=(input/*.apk.input)
+          test "${#files[@]}" -eq 1
+          file=${files[0]##*/}
+          [[ $file =~ ^HyperCeiler-[A-Za-z0-9.-]+\.apk\.input$ ]]
+          mkdir signed
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$key" --ks-type PKCS12 --ks-key-alias hyperceiler \
+            --ks-pass env:STORE_PASSWORD --v1-signing-enabled false \
+            --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+            --out "signed/${file%.input}" "${files[0]}"
+      - name: Verify APK and pinned certificate
+        working-directory: signed
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" verify --verbose --print-certs ./*.apk | tee verify.txt
+          grep -Fx 'Number of signers: 1' verify.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 27e71895890a5d0c85c336a210642c8b63cb8e87156e91fd6dc9b4206c699e5b' verify.txt
+          sha256sum ./*.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HyperCeiler-OS4-Leica-P256-${{ github.run_number }}
+          path: signed/
           if-no-files-found: error
           compression-level: 0
