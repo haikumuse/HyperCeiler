@@ -60,10 +60,10 @@ object UnlockLeica : BaseHook() {
     }
 
     private val unlockMethod1 by lazy<Method> {
-        requiredMember("uM1") {
+        requiredMember("uM1") { bridge ->
             // 6.x
             // 6.2 已合并方法，所以改回最初改颜色的方法
-            it.findMethod {
+            val candidates = bridge.findMethod {
                 matcher {
                     declaredClass {
                         if (is67Camera) {
@@ -86,8 +86,25 @@ object UnlockLeica : BaseHook() {
                     returnType = "int"
                 }
                 // 因为不知道为什么 DexKit 用 addCaller 筛不出 boolean E6.d.k1() 这种没有 modifiers 的方法，就只能这么写了
-            }.single().invokes.last { get ->
-                get.returnType?.name == "boolean" && get.paramCount == 0
+            }
+            // Camera 6.7.000280.0 invokes Context.getColor in the tint preference getter.
+            if (is67Camera && candidates.isEmpty()) {
+                bridge.findMethod {
+                    matcher {
+                        usingEqStrings("pref_tint_color")
+                        addInvoke("Landroid/content/Context;->getColor(I)I")
+                        addInvoke("Lcom/xiaomi/camera/basic/Global;->getApplication()Landroid/app/Application;")
+                        paramCount = 0
+                        returnType = "int"
+                    }
+                }.single().invokes.single { flag ->
+                    flag.paramCount == 0 && flag.returnType?.name == "boolean" &&
+                        "NoMadrid" in flag.usingStrings
+                }
+            } else {
+                candidates.single().invokes.last { get ->
+                    get.returnType?.name == "boolean" && get.paramCount == 0
+                }
             }
         }
     }

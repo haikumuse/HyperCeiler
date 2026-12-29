@@ -1,0 +1,45 @@
+name: OS4 Leica Canary
+on:
+  push:
+    branches: [os4-leica-67]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  apk:
+    if: github.repository == 'haikumuse/HyperCeiler'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+      - name: Build arm64 Canary
+        env:
+          GIT_ACTOR: ${{ github.actor }}
+          GIT_TOKEN: ${{ github.token }}
+        run: ./gradlew :app:assembleCanary --console=plain --stacktrace
+      - name: Check APK
+        working-directory: app/build/outputs/apk/canary
+        run: |
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs ./*.apk
+          sha256sum ./*.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: HyperCeiler-OS4-Leica-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/canary/*.apk
+            app/build/outputs/apk/canary/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
